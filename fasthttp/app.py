@@ -48,7 +48,7 @@ from .openapi.urls import build_docs_urls
 from .request import Request
 from .routing import Route, Router
 from .security import Security
-from .sse import SSEEvent
+from .sse import SSEEvent, SSEParser
 from .websocket import WebSocket as FastHTTPWebSocket
 
 if TYPE_CHECKING:
@@ -1693,38 +1693,14 @@ class FastHTTP:
                 resp.raise_for_status()
                 self.logger.info("SSE connected: %s", url)
 
-                event_buf: list[str] = []
-                event_type = "message"
-                event_id: str | None = None
-
-                async for line in resp.aiter_lines():
-                    line = line.rstrip("\r\n")
-
-                    if line == "":
-                        if event_buf:
-                            event = SSEEvent(
-                                event=event_type,
-                                data="\n".join(event_buf),
-                                id=event_id,
-                            )
-                            if event.id:
-                                last_event_id = event.id
-                            await handler(event)
-                        event_buf = []
-                        event_type = "message"
-                        event_id = None
-                        continue
-
-                    if line.startswith("data:"):
-                        event_buf.append(line[5:].lstrip())
-                    elif line.startswith("event:"):
-                        event_type = line[6:].strip()
-                    elif line.startswith("id:"):
-                        val = line[3:].strip()
-                        if val and not val.startswith("\0"):
-                            event_id = val
-                    elif line.startswith(":"):
-                        continue
+                parser = SSEParser()
+                async for chunk in resp.aiter_text():
+                    for event_type, data, event_id in parser.feed(chunk):
+                        if event_id:
+                            last_event_id = event_id
+                        await handler(
+                            SSEEvent(event=event_type, data=data, id=event_id)
+                        )
 
         return last_event_id
 

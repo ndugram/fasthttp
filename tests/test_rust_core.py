@@ -10,6 +10,7 @@ from fasthttp.helpers.headers import headers_to_dict
 from fasthttp.security.headers import HeaderProtection
 from fasthttp.security.response import ResponseProtection
 from fasthttp.security.ssrf import SSRFProtection
+from fasthttp.sse import SSEParser, _PySSEParser
 
 
 class TestDetectXSS:
@@ -79,6 +80,30 @@ class TestHeaders:
 
     def test_headers_to_dict_plain_dict(self) -> None:
         assert headers_to_dict({"A": "1"}) == {"A": "1"}
+
+
+@pytest.mark.parametrize("parser_cls", [SSEParser, _PySSEParser])
+class TestSSEParser:
+    def test_event_split_across_chunks(self, parser_cls: type) -> None:
+        parser = parser_cls()
+        assert parser.feed("event: up") == []
+        assert parser.feed("date\nid: 7\ndata: a\nda") == []
+        assert parser.feed("ta: b\n\ndata: c\n\n") == [
+            ("update", "a\nb", "7"),
+            ("message", "c", None),
+        ]
+
+    def test_crlf_split_between_chunks(self, parser_cls: type) -> None:
+        parser = parser_cls()
+        assert parser.feed("data: a\r") == []
+        assert parser.feed("\ndata: b\r\n\r") == [("message", "a\nb", None)]
+        assert parser.feed("\ndata: c\n\n") == [("message", "c", None)]
+
+    def test_comments_and_empty_events_ignored(self, parser_cls: type) -> None:
+        assert parser_cls().feed(": ping\n\nevent: x\n\n") == []
+
+    def test_unicode_line_separator_is_not_a_line_end(self, parser_cls: type) -> None:
+        assert parser_cls().feed("data: a\u2028b\n\n") == [("message", "a\u2028b", None)]
 
 
 class TestSSRFDnsCache:

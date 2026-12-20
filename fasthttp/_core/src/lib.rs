@@ -5,6 +5,7 @@ mod redirect;
 mod response_check;
 mod secrets;
 mod signer;
+mod sse;
 mod url_utils;
 mod xss;
 
@@ -16,6 +17,7 @@ use redirect::check_redirect_url;
 use response_check::{check_content_type, check_response_size, validate_response};
 use secrets::{mask_cookie, mask_headers, mask_log_message, mask_url, should_mask_value};
 use signer::{sign_request, verify_request};
+use sse::SSEParser;
 use url_utils::{apply_base_url, cache_key, check_https_url, detect_path_traversal, extract_assets, join_prefix, normalize_url_for_matching, resolve_url};
 use xss::{detect_xss, sanitize_html};
 
@@ -59,5 +61,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // path / url utils
     m.add_function(wrap_pyfunction!(detect_path_traversal, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_url_for_matching, m)?)?;
+    // sse
+    m.add_class::<SSEParser>()?;
     Ok(())
 }
