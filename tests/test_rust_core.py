@@ -6,11 +6,12 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from fasthttp.app import FastHTTP
 from fasthttp.helpers.headers import headers_to_dict
 from fasthttp.security.headers import HeaderProtection
 from fasthttp.security.response import ResponseProtection
 from fasthttp.security.ssrf import SSRFProtection
-from fasthttp.sse import SSEParser, _PySSEParser
+from fasthttp.sse import SSEEvent, SSEParser, _PySSEParser
 
 
 class TestDetectXSS:
@@ -104,6 +105,30 @@ class TestSSEParser:
 
     def test_unicode_line_separator_is_not_a_line_end(self, parser_cls: type) -> None:
         assert parser_cls().feed("data: a\u2028b\n\n") == [("message", "a\u2028b", None)]
+
+
+async def test_stream_sse_dispatches_events() -> None:
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):  # noqa: ANN204
+            # splits a multi-byte character between chunks
+            body = "id: 1\ndata: привет\n\ndata: x\n\n".encode()
+            yield body[:14]
+            yield body[14:]
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Stream()))
+    )
+    events: list[SSEEvent] = []
+    resume: dict[str, str] = {}
+
+    async def handler(event: SSEEvent) -> None:
+        events.append(event)
+
+    with patch("fasthttp.app.httpx.AsyncClient", return_value=client):
+        await FastHTTP()._stream_sse("https://x.com", handler, {}, resume)
+
+    assert [(e.data, e.id) for e in events] == [("привет", "1"), ("x", None)]
+    assert resume == {"Last-Event-ID": "1"}
 
 
 class TestSSRFDnsCache:

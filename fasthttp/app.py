@@ -1672,12 +1672,12 @@ class FastHTTP:
         url: str,
         handler: Callable[[SSEEvent], Coroutine[Any, Any, object]],
         request_headers: dict[str, str],
-        last_event_id: str | None,
-    ) -> str | None:
+        resume_headers: dict[str, str],
+    ) -> None:
         """Open one SSE connection and dispatch events until the stream ends.
 
-        Returns the last seen event id, used to resume via ``Last-Event-ID``
-        if the caller decides to reconnect.
+        ``resume_headers`` is updated in place with the ``Last-Event-ID`` of every
+        event, so the caller can resume even if the connection breaks with an error.
         """
         async with httpx.AsyncClient(
             http2=self.http2_enabled,
@@ -1686,10 +1686,12 @@ class FastHTTP:
             req_headers = dict(request_headers)
             req_headers.setdefault("Accept", "text/event-stream")
             req_headers.setdefault("Cache-Control", "no-cache")
-            if last_event_id:
-                req_headers["Last-Event-ID"] = last_event_id
+            req_headers.update(resume_headers)
 
             async with client.stream("GET", url, headers=req_headers) as resp:
+                if not resp.is_success:
+                    # load the body while the stream is open: the error log shows it
+                    await resp.aread()
                 resp.raise_for_status()
                 self.logger.info("SSE connected: %s", url)
 
@@ -1697,12 +1699,10 @@ class FastHTTP:
                 async for chunk in resp.aiter_text():
                     for event_type, data, event_id in parser.feed(chunk):
                         if event_id:
-                            last_event_id = event_id
+                            resume_headers["Last-Event-ID"] = event_id
                         await handler(
                             SSEEvent(event=event_type, data=data, id=event_id)
                         )
-
-        return last_event_id
 
     async def _run_sse(self, sse_route: dict) -> None:
         url = sse_route["url"]
@@ -1713,12 +1713,12 @@ class FastHTTP:
 
         self.logger.info("SSE connecting: %s", url)
         attempt = 0
-        last_event_id: str | None = None
+        resume_headers: dict[str, str] = {}
 
         while True:
             try:
-                last_event_id = await self._stream_sse(
-                    url, handler, request_headers, last_event_id
+                await self._stream_sse(
+                    url, handler, request_headers, resume_headers
                 )
                 self.logger.info("SSE stream ended: %s", url)
                 break
