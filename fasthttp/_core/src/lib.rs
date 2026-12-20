@@ -9,7 +9,7 @@ mod url_utils;
 mod xss;
 
 use cookies::{build_cookie_header, parse_set_cookie_header};
-use headers::{check_response_headers, sanitize_request_headers};
+use headers::{check_response_headers, collapse_headers, sanitize_request_headers};
 use ip::{is_local_hostname, is_private_ip};
 use pyo3::prelude::*;
 use redirect::check_redirect_url;
@@ -40,6 +40,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // headers
     m.add_function(wrap_pyfunction!(sanitize_request_headers, m)?)?;
     m.add_function(wrap_pyfunction!(check_response_headers, m)?)?;
+    m.add_function(wrap_pyfunction!(collapse_headers, m)?)?;
     // ip
     m.add_function(wrap_pyfunction!(is_private_ip, m)?)?;
     m.add_function(wrap_pyfunction!(is_local_hostname, m)?)?;

@@ -1,52 +1,103 @@
+use memchr::{memchr2_iter, memmem, memrchr};
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use regex::Regex;
 
-static XSS_SCRIPT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<script[^>]*>").unwrap());
-static XSS_JS_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)javascript:").unwrap());
-static XSS_ONHANDLER_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)on\w+\s*=").unwrap());
-static XSS_IFRAME_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<iframe[^>]*>").unwrap());
-static XSS_OBJECT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<object[^>]*>").unwrap());
-static XSS_EMBED_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<embed[^>]*>").unwrap());
-static XSS_APPLET_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)<applet[^>]*>").unwrap());
-static XSS_VBSCRIPT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)vbscript:").unwrap());
-static XSS_DATA_HTML_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)data:text/html").unwrap());
-static XSS_EVENT_HANDLER_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)\s+on\w+\s*=\s*["']"#).unwrap());
+// Reference definition of what counts as XSS. The fast scan below gives the same answer;
+// this regex is only run for the rare inputs it does not handle (non-ASCII edge cases).
+static XSS_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)<(?:script|iframe|object|embed|applet)[^>]*>|(?:java|vb)script:|data:text/html|on\w+\s*=",
+    )
+    .unwrap()
+});
+
+const XSS_TAGS: &[&[u8]] = &[b"<script", b"<iframe", b"<object", b"<embed", b"<applet"];
+
+/// Case-insensitive: does `bytes` contain `literal` starting at `at`?
+#[inline]
+fn literal_at(bytes: &[u8], at: usize, literal: &[u8]) -> bool {
+    bytes
+        .get(at..at + literal.len())
+        .is_some_and(|found| found.eq_ignore_ascii_case(literal))
+}
+
 static HTML_TAG_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
 static SCRIPT_TAG_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?is)<script[^>]*>.*?</script>").unwrap());
 
+/// Is there an `on<word> =` right before the '=' at `eq`?
+/// None means a non-ASCII character is involved and the regex has to decide.
+fn handler_before(bytes: &[u8], eq: usize) -> Option<bool> {
+    let is_space = |b: u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+    let mut end = eq;
+    while end > 0 && is_space(bytes[end - 1]) {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_word(bytes[start - 1]) {
+        start -= 1;
+    }
+    let word = &bytes[start..end];
+    // "on" followed by at least one more word character
+    if word.len() >= 3 && word[..word.len() - 1].windows(2).any(|w| w.eq_ignore_ascii_case(b"on")) {
+        return Some(true);
+    }
+    if start > 0 && !bytes[start - 1].is_ascii() {
+        return None;
+    }
+    Some(false)
+}
+
+fn has_xss(content: &str) -> bool {
+    let bytes = content.as_bytes();
+
+    // U+017F case-folds to 's', so the regex accepts it inside "script".
+    if memmem::find(bytes, "\u{17f}".as_bytes()).is_some() {
+        return XSS_RE.is_match(content);
+    }
+
+    // Jump between rare bytes with SIMD search and only look closer around them.
+    // Both "javascript:" and "vbscript:" contain a 'v', "data:text/html" an 'x'.
+    for v in memchr2_iter(b'v', b'V', bytes) {
+        if literal_at(bytes, v, b"vbscript:")
+            || (v >= 2 && literal_at(bytes, v - 2, b"javascript:"))
+        {
+            return true;
+        }
+    }
+    for x in memchr2_iter(b'x', b'X', bytes) {
+        if x >= 7 && literal_at(bytes, x - 7, b"data:text/html") {
+            return true;
+        }
+    }
+
+    let last_gt = memrchr(b'>', bytes).unwrap_or(0);
+    for pos in memchr2_iter(b'<', b'=', bytes) {
+        if bytes[pos] == b'<' {
+            // a tag only counts if it is closed by a '>' somewhere later
+            if last_gt > pos && XSS_TAGS.iter().any(|tag| literal_at(bytes, pos, tag)) {
+                return true;
+            }
+            continue;
+        }
+        match handler_before(bytes, pos) {
+            Some(true) => return true,
+            Some(false) => {}
+            None => return XSS_RE.is_match(content),
+        }
+    }
+    false
+}
+
 /// Scan content for XSS patterns. Returns (found: bool, reason: str | None).
 #[pyfunction]
 pub fn detect_xss(content: &str) -> (bool, Option<String>) {
-    if XSS_SCRIPT_RE.is_match(content)
-        || XSS_JS_RE.is_match(content)
-        || XSS_ONHANDLER_RE.is_match(content)
-        || XSS_IFRAME_RE.is_match(content)
-        || XSS_OBJECT_RE.is_match(content)
-        || XSS_EMBED_RE.is_match(content)
-        || XSS_APPLET_RE.is_match(content)
-        || XSS_VBSCRIPT_RE.is_match(content)
-        || XSS_DATA_HTML_RE.is_match(content)
-    {
+    if has_xss(content) {
         return (true, Some("Potential XSS detected in response".to_string()));
-    }
-    if XSS_EVENT_HANDLER_RE.is_match(content) {
-        return (
-            true,
-            Some("Potential XSS (event handler) detected in response".to_string()),
-        );
     }
     (false, None)
 }

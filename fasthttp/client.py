@@ -26,6 +26,7 @@ from .exceptions import (
     FastHTTPTimeoutError,
     log_success,
 )
+from .helpers.headers import headers_to_dict
 from .middleware.retry import RetrySignal
 from .response import Response
 from .routing import Route
@@ -235,7 +236,7 @@ class HTTPClient:
             return
 
         self.security.release_slot()
-        self.security.check_response_headers(dict(response.headers))
+        self.security.check_response_headers(headers_to_dict(response.headers))
         self.security.check_response(
             content=response.content,
             content_type=response.headers.get("content-type"),
@@ -293,7 +294,7 @@ class HTTPClient:
             Response(
                 status=r.status_code,
                 text=r.text,
-                headers=dict(r.headers),
+                headers=headers_to_dict(r.headers),
                 content=r.content,
                 http_version=r.http_version,
                 reason_phrase=r.reason_phrase,
@@ -304,7 +305,7 @@ class HTTPClient:
         resp = Response(
             status=response.status_code,
             text=response.text,
-            headers=dict(response.headers),
+            headers=headers_to_dict(response.headers),
             method=route.method,
             req_headers=config.get("headers"),
             query=route.params,

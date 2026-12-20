@@ -1,21 +1,21 @@
 use once_cell::sync::Lazy;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
 use regex::Regex;
-use std::collections::{HashMap, HashSet};
 use url::Url;
 
-static SECRET_HEADERS_SET: Lazy<HashSet<&'static str>> = Lazy::new(|| {
-    HashSet::from([
-        "authorization",
-        "x-api-key",
-        "x-auth-token",
-        "x-access-token",
-        "cookie",
-        "set-cookie",
-        "proxy-authorization",
-        "www-authenticate",
-    ])
-});
+use crate::headers::name_in;
+
+const SECRET_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+    "cookie",
+    "set-cookie",
+    "proxy-authorization",
+    "www-authenticate",
+];
 
 static SECRET_PARAM_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
@@ -64,23 +64,24 @@ pub fn mask_cookie(cookie: &str) -> String {
 
 /// Mask secret HTTP headers (Authorization, Cookie, etc.) for safe logging.
 #[pyfunction]
-pub fn mask_headers(headers: HashMap<String, String>) -> HashMap<String, String> {
-    headers
-        .into_iter()
-        .map(|(key, value)| {
-            let key_lower = key.to_lowercase();
-            let masked = if SECRET_HEADERS_SET.contains(key_lower.as_str()) {
-                if key_lower == "cookie" || key_lower == "set-cookie" {
-                    mask_cookie(&value)
-                } else {
-                    "*****".to_string()
-                }
-            } else {
-                value
-            };
-            (key, masked)
-        })
-        .collect()
+pub fn mask_headers<'py>(
+    py: Python<'py>,
+    headers: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    for (key, value) in headers.iter() {
+        let key = key.cast_into::<PyString>()?;
+        let value = value.cast_into::<PyString>()?;
+        let name = key.to_str()?;
+        if !name_in(name, SECRET_HEADERS) {
+            result.set_item(key, value)?;
+        } else if name_in(name, &["cookie", "set-cookie"]) {
+            result.set_item(&key, mask_cookie(value.to_str()?))?;
+        } else {
+            result.set_item(key, "*****")?;
+        }
+    }
+    Ok(result)
 }
 
 /// Apply regex-based secret masking to a log message string.
