@@ -1,11 +1,15 @@
 """Tests for the hot paths backed by the Rust extension (and their fallbacks)."""
 
+import asyncio
+from unittest.mock import patch
+
 import httpx
 import pytest
 
 from fasthttp.helpers.headers import headers_to_dict
 from fasthttp.security.headers import HeaderProtection
 from fasthttp.security.response import ResponseProtection
+from fasthttp.security.ssrf import SSRFProtection
 
 
 class TestDetectXSS:
@@ -75,3 +79,29 @@ class TestHeaders:
 
     def test_headers_to_dict_plain_dict(self) -> None:
         assert headers_to_dict({"A": "1"}) == {"A": "1"}
+
+
+class TestSSRFDnsCache:
+    async def test_thread_used_only_for_real_lookup(self) -> None:
+        ssrf = SSRFProtection()
+        with (
+            patch("socket.gethostbyname", return_value="93.184.216.34") as lookup,
+            patch("asyncio.to_thread", wraps=asyncio.to_thread) as to_thread,
+        ):
+            assert await ssrf.check_url("https://example.com/a")
+            assert await ssrf.check_url("https://example.com/b")
+        assert lookup.call_count == 1
+        assert to_thread.call_count == 1
+
+    async def test_cached_private_ip_still_blocked(self) -> None:
+        ssrf = SSRFProtection()
+        with patch("socket.gethostbyname", return_value="10.0.0.5"):
+            assert not await ssrf.check_url("https://evil.com/")
+            assert not await ssrf.check_url("https://evil.com/")
+
+    async def test_expired_entry_is_resolved_again(self) -> None:
+        ssrf = SSRFProtection(dns_ttl=-1)
+        with patch("socket.gethostbyname", return_value="93.184.216.34") as lookup:
+            await ssrf.check_url("https://example.com/")
+            await ssrf.check_url("https://example.com/")
+        assert lookup.call_count == 2
