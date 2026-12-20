@@ -46,14 +46,20 @@ class RedirectProtection:
         original_url: str,
         redirect_url: str,
         original_method: str = "GET",  # noqa: ARG002
+        *,
+        hop: int | None = None,
     ) -> tuple[bool, str | None]:
-        self._redirect_count += 1
+        # `hop` is the redirect number within one request. Without it, fall back to
+        # the counter shared by all calls (until `reset()`).
+        if hop is None:
+            self._redirect_count += 1
+            hop = self._redirect_count
 
         if _RUST:
             url_check = _rs_check_redirect_url(  # type: ignore[possibly-unbound]
                 original_url,
                 redirect_url,
-                self._redirect_count,
+                hop,
                 self._config.max_hops,
                 self._config.block_file_protocol,
                 self._config.block_javascript,
@@ -65,7 +71,7 @@ class RedirectProtection:
                 return self._check_internal_destination(redirect_url)
             return True, None
 
-        if self._redirect_count > self._config.max_hops:
+        if hop > self._config.max_hops:
             return False, f"Too many redirects (max: {self._config.max_hops})"
 
         parsed = urlparse(redirect_url)

@@ -104,9 +104,16 @@ class Security:
             raise SecurityError(error)
 
     def check_redirect(
-        self, original_url: str, redirect_url: str, method: str = "GET"
+        self,
+        original_url: str,
+        redirect_url: str,
+        method: str = "GET",
+        *,
+        hop: int | None = None,
     ) -> None:
-        valid, error = self._redirect.check_redirect(original_url, redirect_url, method)
+        valid, error = self._redirect.check_redirect(
+            original_url, redirect_url, method, hop=hop
+        )
         if not valid:
             raise SecurityError(error)
 

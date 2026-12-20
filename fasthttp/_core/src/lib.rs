@@ -5,17 +5,19 @@ mod redirect;
 mod response_check;
 mod secrets;
 mod signer;
+mod sse;
 mod url_utils;
 mod xss;
 
 use cookies::{build_cookie_header, parse_set_cookie_header};
-use headers::{check_response_headers, sanitize_request_headers};
+use headers::{check_response_headers, collapse_headers, sanitize_request_headers};
 use ip::{is_local_hostname, is_private_ip};
 use pyo3::prelude::*;
 use redirect::check_redirect_url;
 use response_check::{check_content_type, check_response_size, validate_response};
 use secrets::{mask_cookie, mask_headers, mask_log_message, mask_url, should_mask_value};
 use signer::{sign_request, verify_request};
+use sse::SSEParser;
 use url_utils::{apply_base_url, cache_key, check_https_url, detect_path_traversal, extract_assets, join_prefix, normalize_url_for_matching, resolve_url};
 use xss::{detect_xss, sanitize_html};
 
@@ -40,6 +42,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // headers
     m.add_function(wrap_pyfunction!(sanitize_request_headers, m)?)?;
     m.add_function(wrap_pyfunction!(check_response_headers, m)?)?;
+    m.add_function(wrap_pyfunction!(collapse_headers, m)?)?;
     // ip
     m.add_function(wrap_pyfunction!(is_private_ip, m)?)?;
     m.add_function(wrap_pyfunction!(is_local_hostname, m)?)?;
@@ -58,5 +61,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // path / url utils
     m.add_function(wrap_pyfunction!(detect_path_traversal, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_url_for_matching, m)?)?;
+    // sse
+    m.add_class::<SSEParser>()?;
     Ok(())
 }

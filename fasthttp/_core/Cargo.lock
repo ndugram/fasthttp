@@ -73,6 +73,7 @@ version = "0.1.0"
 dependencies = [
  "hmac",
  "md5",
+ "memchr",
  "once_cell",
  "pyo3",
  "rand",

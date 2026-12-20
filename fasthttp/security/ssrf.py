@@ -60,12 +60,18 @@ class SSRFProtection:
         self._dns_cache: dict[str, tuple[str, float]] = {}
         self._dns_ttl = dns_ttl
 
-    def _dns_lookup_cached(self, hostname: str) -> str:
+    def _dns_cached(self, hostname: str) -> str | None:
         entry = self._dns_cache.get(hostname)
         if entry is not None:
             ip, expiry = entry
             if time.monotonic() < expiry:
                 return ip
+        return None
+
+    def _dns_lookup_cached(self, hostname: str) -> str:
+        cached = self._dns_cached(hostname)
+        if cached is not None:
+            return cached
         ip = socket.gethostbyname(hostname)
         self._dns_cache[hostname] = (ip, time.monotonic() + self._dns_ttl)
         return ip
@@ -94,7 +100,10 @@ class SSRFProtection:
                 return False
 
         try:
-            ip_str = await asyncio.to_thread(self._dns_lookup_cached, hostname)
+            # A thread is only worth its cost when a real (blocking) lookup is needed.
+            ip_str = self._dns_cached(hostname)
+            if ip_str is None:
+                ip_str = await asyncio.to_thread(self._dns_lookup_cached, hostname)
 
             if _RUST:
                 if _rs_is_private_ip(ip_str):

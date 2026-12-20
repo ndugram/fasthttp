@@ -1,4 +1,5 @@
 import logging
+from unittest.mock import patch
 
 import pytest
 
@@ -126,9 +127,11 @@ class TestLogSuccess:
 
     def test_log_success_includes_timing(self) -> None:
         """Test that log_success includes elapsed time."""
-        # Just verify it doesn't crash
-        log_success("http://example.com", "GET", 200, 100.0)
-        assert True
+        with patch("fasthttp.exceptions.types.logger") as logger:
+            log_success("http://example.com", "GET", 200, 100.0)
+
+        fmt, *args = logger.info.call_args.args
+        assert (fmt % tuple(args)).endswith("200 100.00ms")
 
 
 class TestFastHTTPErrorBase:

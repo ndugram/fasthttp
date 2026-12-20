@@ -26,6 +26,7 @@ from .exceptions import (
     FastHTTPTimeoutError,
     log_success,
 )
+from .helpers.headers import headers_to_dict
 from .middleware.retry import RetrySignal
 from .response import Response
 from .routing import Route
@@ -234,8 +235,7 @@ class HTTPClient:
         if not self.security:
             return
 
-        self.security.release_slot()
-        self.security.check_response_headers(dict(response.headers))
+        self.security.check_response_headers(headers_to_dict(response.headers))
         self.security.check_response(
             content=response.content,
             content_type=response.headers.get("content-type"),
@@ -270,7 +270,6 @@ class HTTPClient:
         **kwargs: Any,  # noqa: ANN401
     ) -> None:
         if self.security:
-            self.security.release_slot()
             await self.security.post_request(
                 route.url, route.method, success=False, error=error
             )
@@ -293,7 +292,7 @@ class HTTPClient:
             Response(
                 status=r.status_code,
                 text=r.text,
-                headers=dict(r.headers),
+                headers=headers_to_dict(r.headers),
                 content=r.content,
                 http_version=r.http_version,
                 reason_phrase=r.reason_phrase,
@@ -304,7 +303,7 @@ class HTTPClient:
         resp = Response(
             status=response.status_code,
             text=response.text,
-            headers=dict(response.headers),
+            headers=headers_to_dict(response.headers),
             method=route.method,
             req_headers=config.get("headers"),
             query=route.params,
@@ -335,8 +334,6 @@ class HTTPClient:
         route: Route,
         exc: Exception,
     ) -> Response:
-        if self.security:
-            self.security.release_slot()
         handler_result = await handler(route, exc)
         response = Response(status=0, text="", headers={}, method=route.method)
         response._url = route.url  # noqa: SLF001
@@ -389,7 +386,6 @@ class HTTPClient:
             if raise_errors:
                 raise
             if self.security:
-                self.security.release_slot()
                 await self.security.post_request(
                     route.url, route.method, success=False, error=e
                 )
@@ -424,6 +420,8 @@ class HTTPClient:
         config: dict,
         timeout_config: httpx.Timeout,
         resp: httpx.Response,
+        *,
+        hop: int = 1,
     ) -> tuple[httpx.Response, float] | None:
         location = resp.headers.get("location")
         if not location:
@@ -433,7 +431,9 @@ class HTTPClient:
 
         if self.security:
             try:
-                self.security.check_redirect(route.url, redirect_url, route.method)
+                self.security.check_redirect(
+                    route.url, redirect_url, route.method, hop=hop
+                )
             except SecurityError as e:
                 self.logger.error("Redirect blocked: %s", e)
                 return None
@@ -462,6 +462,56 @@ class HTTPClient:
             await self._handle_error(route, config, e, FastHTTPRequestError)
             return None
 
+    async def _fetch(
+        self,
+        client: httpx.AsyncClient,
+        route: Route,
+        config: dict,
+        timeout_config: httpx.Timeout,
+    ) -> tuple[httpx.Response, float, list[Response]] | None:
+        """Send one attempt, follow redirects and run response security checks.
+
+        Holds a concurrency slot only while talking to the network and always
+        gives it back exactly once, whatever the outcome.
+        """
+        if self.security:
+            await self.security.acquire_slot()
+
+        try:
+            result = await self._execute_request(
+                client, route, config, timeout_config, raise_errors=True
+            )
+            if not result:
+                return None
+
+            resp, elapsed = result
+            max_redirects = self.security.max_redirects if self.security else 10
+            history: list[Response] = []
+
+            while self._is_redirect(resp.status_code):
+                if len(history) >= max_redirects:
+                    self.logger.error("Too many redirects (max: %d)", max_redirects)
+                    return None
+
+                history.append(self._build_response(route, config, resp))
+                redirect_result = await self._follow_redirect(
+                    client, route, config, timeout_config, resp, hop=len(history)
+                )
+                if redirect_result is None:
+                    return None
+                resp, elapsed = redirect_result
+
+            try:
+                await self._check_response_security(route, resp)
+            except SecurityError as e:
+                self.logger.error("Response security check failed: %s", e)
+                return None
+
+            return resp, elapsed, history
+        finally:
+            if self.security:
+                self.security.release_slot()
+
     async def send(  # noqa: C901
         self,
         client: httpx.AsyncClient,
@@ -487,7 +537,6 @@ class HTTPClient:
             return None
 
         if self.security:
-            await self.security.acquire_slot()
             config["headers"] = self.security.sanitize_request_headers(
                 config["headers"]
             )
@@ -497,17 +546,10 @@ class HTTPClient:
 
         retry_middleware = self._get_retry_middleware()
         max_attempts = (retry_middleware.max_retries + 1) if retry_middleware else 1
-        max_redirects = self.security.max_redirects if self.security else 10
-        redirect_count = 0
-        all_history: list[Response] = []
         last_error: Exception | None = None
 
         for attempt in range(max_attempts):
             try:
-                result = await self._execute_request(
-                    client, route, config, timeout_config, raise_errors=True
-                )
-
                 if route.skip_request:
                     empty_response = Response(
                         status=200,
@@ -522,40 +564,11 @@ class HTTPClient:
                         empty_response, handler_result
                     )
 
-                if not result:
+                fetched = await self._fetch(client, route, config, timeout_config)
+                if fetched is None:
                     return None
 
-                resp, elapsed = result
-
-                while (
-                    self._is_redirect(resp.status_code)
-                    and redirect_count < max_redirects
-                ):
-                    redirect_count += 1
-                    history_entry = self._build_response(route, config, resp)
-                    history_entry.method = route.method
-                    all_history.append(history_entry)
-
-                    redirect_result = await self._follow_redirect(
-                        client, route, config, timeout_config, resp
-                    )
-                    if redirect_result is None:
-                        return None
-                    resp, elapsed = redirect_result
-
-                if redirect_count >= max_redirects and self._is_redirect(resp.status_code):
-                    self.logger.error(
-                        "Too many redirects (max: %d)", max_redirects
-                    )
-                    return None
-
-                try:
-                    await self._check_response_security(route, resp)
-                except SecurityError as e:
-                    self.logger.error("Response security check failed: %s", e)
-                    if self.security:
-                        self.security.release_slot()
-                    return None
+                resp, elapsed, all_history = fetched
 
                 if resp.status_code >= 400:
                     if self.middleware_manager:
